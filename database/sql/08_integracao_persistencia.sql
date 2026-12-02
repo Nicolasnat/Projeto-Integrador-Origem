@@ -137,3 +137,34 @@ CREATE INDEX IF NOT EXISTS idx_personalizacao_usuario
     ON personalizacao (fk_usuario_id_usuario);
 CREATE INDEX IF NOT EXISTS idx_personalizacao_produto
     ON personalizacao (fk_produto_id_produto);
+
+-- Idempotência de eventos de pagamento (RN38) e motivo de recusa/expiração (RN33).
+ALTER TABLE pagamento
+    ADD COLUMN IF NOT EXISTS chave_idempotencia VARCHAR(120),
+    ADD COLUMN IF NOT EXISTS motivo TEXT;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = 'public.pagamento'::regclass
+          AND c.relname = 'uq_pagamento_chave_idempotencia'
+          AND i.indpred IS NOT NULL
+    ) THEN
+        DROP INDEX public.uq_pagamento_chave_idempotencia;
+    END IF;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pagamento_chave_idempotencia
+        ON public.pagamento (chave_idempotencia);
+END;
+$$;
+
+-- Registro persistido de tentativas de login para bloqueio temporário (HU-01 / TC11).
+CREATE TABLE IF NOT EXISTS tentativa_login (
+    email VARCHAR(254) PRIMARY KEY,
+    tentativas INTEGER NOT NULL DEFAULT 0,
+    bloqueado_ate TIMESTAMP,
+    atualizado_em TIMESTAMP NOT NULL DEFAULT NOW()
+);

@@ -1,5 +1,7 @@
 // Comandos comuns dos testes E2E do Origem contra frontend + backend real + Postgres.
 
+const { ehImagemPublicaDeCatalogo } = require("./redeSegura");
+
 const ALLOWED_BASE_ORIGINS = new Set([
   "http://localhost:3200",
   "http://127.0.0.1:3200",
@@ -79,6 +81,19 @@ before(() => {
   });
 });
 
+// Tags no título do teste (docs/tas.md): @smoke marca o caminho crítico e @flaky marca
+// teste instável em quarentena. cypress run --expose TAG=@smoke roda só os marcados;
+// --expose SEM_TAG=@flaky pula os marcados. Teste filtrado aparece como ignorado no relatório.
+// Fica antes dos outros beforeEach para o caso filtrado não preparar rede nem dados.
+const SO_COM_TAG = Cypress.expose("TAG");
+const SEM_TAG = Cypress.expose("SEM_TAG");
+
+beforeEach(function () {
+  const titulo = this.currentTest.fullTitle();
+  if (SO_COM_TAG && !titulo.includes(SO_COM_TAG)) this.skip();
+  if (SEM_TAG && titulo.includes(SEM_TAG)) this.skip();
+});
+
 beforeEach(() => {
   const baseUrl = Cypress.config("baseUrl") || "";
   const baseOrigin = normalizarOrigin(baseUrl);
@@ -119,6 +134,13 @@ beforeEach(() => {
 
     // Chamadas de backend/API devem bater estritamente com a origem permitida da API descartável
     if (ALLOWED_API_ORIGINS.has(reqOrigin) && reqOrigin === apiOriginPermitida) {
+      return;
+    }
+
+    // Única exceção fora da API: leitura de imagem do bucket público do catálogo.
+    // A regra é restrita a GET + resourceType image + host/prefixo/extensão exatos;
+    // não libera o host para fetch/XHR nem qualquer outra origem.
+    if (ehImagemPublicaDeCatalogo(req)) {
       return;
     }
 

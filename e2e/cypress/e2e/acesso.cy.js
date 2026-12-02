@@ -36,7 +36,7 @@ function entrar(email, senha) {
 }
 
 describe("TC01 · login com dados válidos leva cada perfil à sua área", () => {
-  it("comprador entra e volta para a vitrine com a conta no cabeçalho", () => {
+  it("comprador entra e volta para a vitrine com a conta no cabeçalho @smoke", () => {
     cy.registrarUsuario("COMPRADOR", { nome: "Joana Teste" }).then((conta) => {
       entrar(conta.email, conta.senha);
 

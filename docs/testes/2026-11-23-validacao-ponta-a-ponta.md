@@ -46,6 +46,8 @@ Executada contra banco descartável isolado `origem_test` criado em `origem-post
   - `tests/produtos.test.ts` & `tests/produtos-posse.test.ts` — **Aprovado** (CRUD, peça única, posse de loja `403`, exclusão lógica/física).
   - `tests/artesaos.test.ts`, `tests/produto-service.unit.test.ts`, `tests/recomendacoes.unit.test.ts`, `tests/aed-buscas.test.ts`, `tests/aed-estruturas.test.ts` — **Aprovados**.
 
+**Nota de rastreabilidade documental (30/11/2026):** o [log recuperado do commit d3b0232](./log-integracao-postgres-2026-11-23.txt) confirma 12/12 suítes e 175/175 testes aprovados, com tempo de execução de 29,415 segundos. O tempo de 58,03 segundos permanece como registro histórico deste relatório, pois não foi possível confirmar se corresponde à mesma execução do log recuperado.
+
 ### 3.2. Integração Completa de Recomendações (`frontend/tests/api/recomendacoes-integracao.test.ts`)
 
 Comando:
@@ -107,9 +109,9 @@ Executada em navegador real contra os 4 containers integrados (`origin` verifica
 
 | Verificação | Resultado Final |
 |---|---|
-| Backend — Suíte completa (integração com PostgreSQL + unitários) | **12/12 suítes · 175/175 aprovados** (`tsc` verde) |
-| Frontend — Unitários + Lint | **14/14 suítes · 203/203 aprovados** (`eslint` verde) |
-| Frontend — API integrada (Rodada 2 anterior + `recomendacoes-integracao.test.ts` hoje) | **9/9 suítes · 67/67 aprovados** |
+| Backend — Suíte completa (integração com PostgreSQL `origem_test` + unitários) | **13/13 suítes · 190/190 aprovados** (`tsc` verde; inclui RN33, RN38, TC11 e `seguranca-regressao.test.ts`) |
+| Frontend — Unitários + Lint + Build | **15/15 suítes · 205/205 aprovados** (`eslint` e `next build` 25/25 páginas verdes) |
+| Frontend — API integrada (`test:api` + `recomendacoes-integracao.test.ts`) | **9/9 suítes · 70/70 aprovados** (10 cenários em `fluxos-criticos.test.ts`) |
 | Módulo de IA — Pytest (container) | **4/4 arquivos · 27/27 aprovados** |
 | Navegador real ponta a ponta (`http://localhost:3000`) | **7/7 etapas aprovadas** (0 erros HTTP 4xx/5xx de API) |
-| Ambiente Docker local ao final da validação | Volume resetado e `backend` reconstruído com as correções (`3` categorias e `14` peças reais limpas) |
+| Cypress (`e2e/`) | **Não reexecutado nesta rodada** (`42/42` pertencem à rodada anterior em ambiente isolado; `e2e/node_modules` ausente neste host) |

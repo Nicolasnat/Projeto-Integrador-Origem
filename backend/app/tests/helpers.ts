@@ -1,15 +1,15 @@
 import prisma from "../src/lib/prisma";
-import { avaliacoesRemovidas, validacoes } from "../src/lib/memoria";
 import jwt from "jsonwebtoken";
 
 export async function limparBanco() {
-  validacoes.clear();
-  avaliacoesRemovidas.clear();
+  await prisma.tentativaLogin.deleteMany();
   await prisma.ticketMensagem.deleteMany();
   await prisma.ticket.deleteMany();
   await prisma.personalizacao.deleteMany();
   await prisma.recuperacaoSenha.deleteMany();
   await prisma.historicoPedido.deleteMany();
+  await prisma.$executeRaw`DELETE FROM notificacao_pedido`;
+  await prisma.$executeRaw`DELETE FROM fila_evento_pedido`;
   await prisma.avaliacao.deleteMany();
   await prisma.pagamento.deleteMany();
   await prisma.itemPedido.deleteMany();

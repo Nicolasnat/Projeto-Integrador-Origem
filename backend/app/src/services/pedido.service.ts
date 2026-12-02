@@ -4,6 +4,7 @@ import {
   carrinhoRepository,
   pedidoRepository,
 } from "../repositories";
+import { filaEventoPedidoRepository } from "../repositories/fila-evento-pedido.repository";
 
 const STATUS_FINAIS = ["ENTREGUE", "CANCELADO"];
 
@@ -115,9 +116,13 @@ export const pedidoService = {
 
   async listarPorUsuario(usuarioId: string) {
     const pedidos = await pedidoRepository.listarPorUsuario(usuarioId);
+    const sequenciais = await Promise.all(
+      pedidos.map((p: any) => pedidoRepository.contarAtePedidoPorUsuario(usuarioId, p)),
+    );
     return {
-      pedidos: pedidos.map((p: any) => ({
+      pedidos: pedidos.map((p: any, indice: number) => ({
         id: p.id,
+        numeroSequencial: sequenciais[indice],
         status: p.status,
         valorFrete: valorFreteDe(p),
         valorTotal: totalPedidoDe(p),
@@ -211,5 +216,41 @@ export const pedidoService = {
       codigoRastreio: dados.codigoRastreio ?? null,
       lojaId: loja!.id,
     });
+  },
+
+  async listarNotificacoes(usuarioId: string, pedidoId?: string) {
+    if (pedidoId !== undefined) {
+      const participantes = await filaEventoPedidoRepository.buscarParticipantesDoPedido(pedidoId);
+      if (!participantes) {
+        throw new ErroApp(404, "Pedido nao encontrado.");
+      }
+
+      const idNumerico = Number(usuarioId);
+      const autorizado =
+        idNumerico === participantes.compradorId ||
+        participantes.artesaosIds.includes(idNumerico);
+      if (!autorizado) {
+        throw new ErroApp(403, "Sem permissao para consultar notificacoes deste pedido.");
+      }
+    }
+
+    const notificacoes = await filaEventoPedidoRepository.listarNotificacoesPorUsuario(
+      usuarioId,
+      pedidoId
+    );
+    return {
+      notificacoes: notificacoes.map((n) => ({
+        id: n.id,
+        eventoId: n.eventoId,
+        pedidoId: n.pedidoId,
+        destinatarioTipo: n.destinatarioTipo,
+        canal: n.canal,
+        assunto: n.assunto,
+        mensagem: n.mensagem,
+        status: n.status,
+        lida: n.lida,
+        enviadaEm: n.enviadaEm,
+      })),
+    };
   },
 };

@@ -83,6 +83,34 @@ const mediaDe = (notas: { nota: number; status?: string }[]): number => {
   return Math.round((validas.reduce((s, n) => s + n.nota, 0) / validas.length) * 10) / 10;
 };
 
+/** Minúsculas e sem acento: "Cerâmica" e "ceramica" passam a casar. */
+const semAcento = (texto: unknown): string =>
+  String(texto ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/**
+ * Busca do catálogo. O campo da tela promete "peça, técnica, artesão ou cidade": o termo é
+ * procurado no nome da peça, na técnica, na categoria, na origem, no nome da loja e no nome
+ * do artesão, sem diferenciar maiúscula nem acento. Com mais de uma palavra, todas precisam
+ * aparecer, em qualquer um desses campos ("vaso caruaru").
+ */
+export const casaComOTermo = (
+  produto: {
+    nome?: string | null;
+    tecnica?: string | null;
+    origem?: string | null;
+    categoria?: { nome?: string | null } | null;
+    loja?: { nome?: string | null; usuario?: { nome?: string | null } | null } | null;
+  },
+  termo: string,
+): boolean => {
+  const palavras = semAcento(termo).split(/\s+/).filter(Boolean);
+  if (!palavras.length) return true;
+  const onde = semAcento(
+    [produto.nome, produto.tecnica, produto.categoria?.nome, produto.origem, produto.loja?.nome, produto.loja?.usuario?.nome].join(" \n "),
+  );
+  return palavras.every((palavra) => onde.includes(palavra));
+};
+
 export const produtoRepository = {
   async listar(filtros: FiltrosProduto): Promise<[number, any[]]> {
     const onde: Record<string, unknown> = {
@@ -97,8 +125,8 @@ export const produtoRepository = {
     }
 
     if (filtros.termo) {
-      onde.nome = { contains: filtros.termo, mode: "insensitive" };
-      // Busca de produtos não exibe produtos esgotados/vendidos
+      // O termo é conferido em memória, logo abaixo (casaComOTermo): o banco não compara
+      // sem acento. Busca de produtos não exibe produtos esgotados/vendidos.
       onde.estoque = { quantidadeDisponivel: { gt: 0 } };
     }
     if (filtros.destaque) {
@@ -133,7 +161,8 @@ export const produtoRepository = {
       include: { ...inclusaoPadrao, imagens: { take: 1 } },
     });
 
-    let filtrados = produtos.map((produto) => ({
+    const termo = filtros.termo;
+    let filtrados = (termo ? produtos.filter((produto) => casaComOTermo(produto, termo)) : produtos).map((produto) => ({
       produto,
       media: mediaDe(produto.avaliacoes),
     }));
@@ -234,14 +263,24 @@ export const produtoRepository = {
   atualizar(id: Id, dados: DadosProdutoAtualizacao, quantidade?: number) {
     const produtoId = toId(id);
     return prisma.$transaction(async (tx) => {
-      const atualizado = await tx.produto.update({ where: { id: produtoId }, data: dados });
-      if (quantidade !== undefined) {
+      const gravarEstoque = async () => {
+        if (quantidade === undefined) return;
         await tx.estoque.upsert({
           where: { produtoId },
           update: { quantidadeDisponivel: quantidade },
           create: { produtoId, quantidadeDisponivel: quantidade, pontoReposicao: 0 },
         });
-      }
+      };
+      // Dois gatilhos do banco protegem a peça única (database/sql/02_integrity_rules.sql):
+      // um na peça, que recusa peca_unica com mais de 1 unidade em estoque, e outro no
+      // estoque, que recusa mais de 1 unidade em peça única. A ordem depende do sentido:
+      // ao virar peça única o estoque cai antes, senão o gatilho da peça ainda vê as
+      // unidades antigas; nos outros casos a peça muda antes, senão o gatilho do estoque
+      // recusa a quantidade nova de uma peça que ainda consta como única.
+      const viraPecaUnica = dados.pecaUnica === true;
+      if (viraPecaUnica) await gravarEstoque();
+      const atualizado = await tx.produto.update({ where: { id: produtoId }, data: dados });
+      if (!viraPecaUnica) await gravarEstoque();
       return atualizado;
     });
   },
@@ -377,6 +416,24 @@ export const produtoRepository = {
     return prisma.produto.findMany({
       where: { id: { in: ids.map(toId) } },
       select: { id: true, nome: true, preco: true, tecnica: true },
+    });
+  },
+
+  listarTecnicasDistintas() {
+    return prisma.produto.findMany({
+      where: { excluido: false, pausado: false },
+      select: { tecnica: true },
+      distinct: ["tecnica"],
+      orderBy: { tecnica: "asc" },
+    });
+  },
+
+  listarRegioesDistintas() {
+    return prisma.produto.findMany({
+      where: { excluido: false, pausado: false },
+      select: { origem: true },
+      distinct: ["origem"],
+      orderBy: { origem: "asc" },
     });
   },
 };

@@ -55,6 +55,73 @@ describe("Produtos - endpoints e persistência", () => {
     expect(resposta.body.itens[0].nome).toBe("Vaso Cerâmica Raízes");
   });
 
+  // Issue #10: o campo de busca promete "peça, técnica, artesão ou cidade" e o termo só
+  // era comparado com o nome da peça.
+  describe("TC03 · busca do catálogo por peça, técnica, categoria, cidade, loja e artesão", () => {
+    async function catalogoDeBusca() {
+      const ceramica = await criarCategoria("Cerâmica");
+      const literatura = await criarCategoria("Literatura");
+      const ana = await criarUsuario("ARTESAO", "Ana Lourenço");
+      const joao = await criarUsuario("ARTESAO", "João Batista");
+      const lojaDaAna = await criarLoja(ana.id, "Ateliê Barro Vivo");
+      const lojaDoJoao = await criarLoja(joao.id, "Folhetos do Agreste");
+      const vaso = await criarProduto(ceramica.id, lojaDaAna.id, { nome: "Vaso Raízes", tecnica: "Torno manual" });
+      const folheto = await criarProduto(literatura.id, lojaDoJoao.id, { nome: "A Chegada de Lampião", tecnica: "Cordel" });
+      await prisma.produto.update({ where: { id: vaso.id }, data: { origem: "Tracunhaém, PE" } });
+      await prisma.produto.update({ where: { id: folheto.id }, data: { origem: "Caruaru, PE" } });
+      return { vaso, folheto };
+    }
+
+    const nomes = async (termo: string) =>
+      (await request(app).get(`/produtos?termo=${encodeURIComponent(termo)}`).expect(200)).body.itens.map(
+        (item: { nome: string }) => item.nome,
+      );
+
+    test.each([
+      ["técnica", "cordel", ["A Chegada de Lampião"]],
+      ["técnica com mais de uma palavra", "torno manual", ["Vaso Raízes"]],
+      ["categoria sem acento", "ceramica", ["Vaso Raízes"]],
+      ["cidade sem acento", "tracunhaem", ["Vaso Raízes"]],
+      ["cidade", "Caruaru", ["A Chegada de Lampião"]],
+      ["nome do artesão", "joao batista", ["A Chegada de Lampião"]],
+      ["nome da loja", "barro vivo", ["Vaso Raízes"]],
+      ["nome da peça sem acento e em maiúsculas", "LAMPIAO", ["A Chegada de Lampião"]],
+      ["palavras de campos diferentes", "vaso tracunhaem", ["Vaso Raízes"]],
+    ])("acha a peça pela %s", async (_caso, termo, esperado) => {
+      await catalogoDeBusca();
+
+      expect(await nomes(termo)).toEqual(esperado);
+    });
+
+    test("termo comum aos dois traz os dois; palavra que não casa em lugar nenhum não traz nada", async () => {
+      await catalogoDeBusca();
+
+      expect((await nomes("PE")).sort()).toEqual(["A Chegada de Lampião", "Vaso Raízes"]);
+      expect(await nomes("vaso caruaru")).toEqual([]);
+      expect(await nomes("porcelana")).toEqual([]);
+    });
+
+    test("a busca não procura na descrição nem traz peça esgotada, pendente ou pausada", async () => {
+      const { vaso, folheto } = await catalogoDeBusca();
+      await prisma.estoque.update({ where: { produtoId: vaso.id }, data: { quantidadeDisponivel: 0 } });
+      await prisma.produto.update({ where: { id: folheto.id }, data: { pausado: true } });
+
+      // "bonito" só existe na descrição ("Um vaso bonito").
+      expect(await nomes("bonito")).toEqual([]);
+      expect(await nomes("ceramica")).toEqual([]);
+      expect(await nomes("cordel")).toEqual([]);
+    });
+
+    test("o total e a paginação contam só o que casou com o termo", async () => {
+      await catalogoDeBusca();
+
+      const resposta = await request(app).get("/produtos?termo=cordel&limite=1&pagina=1").expect(200);
+
+      expect(resposta.body).toMatchObject({ total: 1, pagina: 1, limite: 1 });
+      expect(resposta.body.itens).toHaveLength(1);
+    });
+  });
+
   test("GET /produtos filtro por categoria", async () => {
     const catCeramica = await criarCategoria("Cerâmica");
     const catBordado = await criarCategoria("Bordado");
@@ -175,7 +242,7 @@ describe("Produtos - endpoints e persistência", () => {
         tecnica: "Cerâmica",
         origem: "Agreste",
         preco: 10,
-        modalidadeProducao: "PECA_UNICA",
+        modalidadeProducao: "PRONTA_ENTREGA",
         pecaUnica: false,
         categoriaId: categoria.id,
         lojaId: loja.id,
@@ -444,3 +511,73 @@ describe("Produtos - endpoints e persistência", () => {
     await request(app).get(`/produtos/${produto.id}`).expect(404);
   });
 });
+
+// Dois gatilhos do banco protegem a peça única: um na peça, outro no estoque. Converter a
+// peça e mudar o estoque no mesmo PUT respondia 500, porque a peça era gravada antes do
+// estoque e o gatilho ainda via as unidades antigas (revisão de 30/11).
+describe("PUT /produtos/:id · conversão entre peça única e pronta entrega", () => {
+  beforeEach(limparBanco);
+  afterAll(limparBanco);
+
+  async function pecaCom(estoque: number, pecaUnica = false) {
+    const categoria = await criarCategoria();
+    const artesao = await criarUsuarioArtesao();
+    const loja = await criarLoja(artesao.id);
+    const produto = await criarProduto(categoria.id, loja.id, { nome: "Vaso de Conversão", estoque });
+    if (pecaUnica) {
+      await prisma.produto.update({ where: { id: produto.id }, data: { pecaUnica: true, modalidadeProducao: "PECA_UNICA" } });
+    }
+    const atualizar = (corpo: object) =>
+      request(app).put(`/produtos/${produto.id}`).set("Authorization", `Bearer ${gerarToken(artesao.id, "ARTESAO")}`).send(corpo);
+    const noBanco = async () => {
+      const atual = await prisma.produto.findUniqueOrThrow({ where: { id: produto.id }, include: { estoque: true } });
+      return { pecaUnica: atual.pecaUnica, modalidade: atual.modalidadeProducao, estoque: atual.estoque!.quantidadeDisponivel, preco: Number(atual.preco) };
+    };
+    return { atualizar, noBanco };
+  }
+
+  test("peça com 10 unidades vira peça única com 1 unidade no mesmo PUT", async () => {
+    const { atualizar, noBanco } = await pecaCom(10);
+
+    await atualizar({ modalidadeProducao: "PECA_UNICA", estoque: 1 }).expect(200);
+
+    expect(await noBanco()).toMatchObject({ pecaUnica: true, modalidade: "PECA_UNICA", estoque: 1 });
+  });
+
+  test("peça com 10 unidades vira peça única esgotada (0 unidade) no mesmo PUT", async () => {
+    const { atualizar, noBanco } = await pecaCom(10);
+
+    await atualizar({ modalidadeProducao: "PECA_UNICA", estoque: 0 }).expect(200);
+
+    expect(await noBanco()).toMatchObject({ pecaUnica: true, modalidade: "PECA_UNICA", estoque: 0 });
+  });
+
+  test("peça única vira pronta entrega com 10 unidades no mesmo PUT", async () => {
+    const { atualizar, noBanco } = await pecaCom(1, true);
+
+    await atualizar({ modalidadeProducao: "PRONTA_ENTREGA", estoque: 10 }).expect(200);
+
+    expect(await noBanco()).toMatchObject({ pecaUnica: false, modalidade: "PRONTA_ENTREGA", estoque: 10 });
+  });
+
+  test("virar peça única sem reduzir o estoque responde 400 e não muda nada", async () => {
+    const { atualizar, noBanco } = await pecaCom(10);
+
+    const semEstoque = await atualizar({ modalidadeProducao: "PECA_UNICA", preco: 999 }).expect(400);
+    const comEstoqueAlto = await atualizar({ modalidadeProducao: "PECA_UNICA", estoque: 2 }).expect(400);
+
+    expect(semEstoque.body).toEqual({ mensagem: "Peca unica nao pode ter estoque superior a uma unidade." });
+    expect(comEstoqueAlto.body).toEqual(semEstoque.body);
+    expect(await noBanco()).toMatchObject({ pecaUnica: false, modalidade: "PRONTA_ENTREGA", estoque: 10, preco: 100 });
+  });
+
+  test("peça que já é única aceita reenviar a modalidade com o estoque e recusa mais de 1 unidade", async () => {
+    const { atualizar, noBanco } = await pecaCom(1, true);
+
+    await atualizar({ modalidadeProducao: "PECA_UNICA", estoque: 1, preco: 150 }).expect(200);
+    await atualizar({ estoque: 5 }).expect(400);
+
+    expect(await noBanco()).toMatchObject({ pecaUnica: true, estoque: 1, preco: 150 });
+  });
+});
+

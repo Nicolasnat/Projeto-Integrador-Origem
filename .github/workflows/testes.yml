@@ -1,19 +1,48 @@
 name: Testes
 
-# Regressão completa da TAS do Origem: Testes Unitários, de API (backend real + Postgres) e End-to-End num job só.
+# Testes da TAS do Origem num job só: automação e política, Testes Unitários, suíte do backend
+# (banco exclusivo), de API (backend real + Postgres) e End-to-End. No fim, a quarentena
+# (@flaky, não reprova) e os relatórios de métricas (relatorios/ no artefato).
+# O que roda de E2E depende do momento (docs/tas.md), pela entrada "e2e":
+#   nenhum   push fora da main (testes-commit.yml): resposta rápida, sem navegador
+#   smoke    PR para a main (testes-merge.yml): só os casos @smoke, o quality gate
+#   completo push na main, regressão diária e disparo manual: todos os casos
+# Unitário, backend e API rodam sempre inteiros.
 # Disparo manual: aba Actions > Testes > Run workflow.
 # Também é reutilizável (workflow_call): testes-agendados.yml, testes-commit.yml e
 # testes-merge.yml chamam este arquivo, então o job existe num lugar só.
 on:
   workflow_dispatch:
+    inputs:
+      e2e:
+        description: "Testes End-to-End que rodam"
+        type: choice
+        options:
+          - completo
+          - smoke
+          - nenhum
+        default: completo
   workflow_call:
+    inputs:
+      e2e:
+        description: "Testes End-to-End que rodam: completo, smoke ou nenhum"
+        type: string
+        default: completo
+      artefato:
+        description: "Nome do artefato de relatórios (o diagnóstico de instabilidade usa um por rodada)"
+        type: string
+        default: relatorios-testes
 
 permissions:
   contents: read
+  # Leitura das execuções, para a taxa de sucesso da esteira no relatório de métricas.
+  actions: read
+  # Leitura das issues falha:sut, para os defeitos em aberto nos relatórios.
+  issues: read
 
 jobs:
   regressao:
-    name: Regressão completa
+    name: ${{ inputs.e2e == 'nenhum' && 'Unitário, backend e API' || inputs.e2e == 'smoke' && 'Unitário, backend, API e smoke' || 'Regressão completa' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -54,6 +83,8 @@ jobs:
       RECOMENDACAO_API_URL: http://localhost:3001
       RECOMENDACAO_API_KEY: origem-mockup-key
       E2E_BROWSER: chrome
+      # Lido por scripts/metricas.mjs: o que não fez parte da execução não conta como pendência.
+      E2E_ESCOPO: ${{ inputs.e2e }}
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
@@ -94,7 +125,16 @@ jobs:
       - name: Resumo da execução
         run: |
           mkdir -p relatorios
-          echo "## Regressão completa da TAS" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Testes da TAS (E2E: ${{ inputs.e2e }})" >> "$GITHUB_STEP_SUMMARY"
+
+      # Testes dos scripts da automação e conferência da política (docs/tas.md): nenhum
+      # .only esquecido, e todo teste pulado ou em quarentena cita uma issue aberta.
+      - name: Automação e política de manutenção
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npm run test:automacao
+          npm run test:politica
 
       # O nível unitário não precisa de servidor: roda antes do build e da subida,
       # para uma falha ali não esconder o resultado dele.
@@ -107,6 +147,25 @@ jobs:
         run: |
           npm run prisma:generate
           npm run build
+
+      # Suíte própria do backend (backend/app/tests): apaga as tabelas, por isso tem banco só dela.
+      - name: Testes do backend (banco exclusivo)
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_URL_TEST: postgresql://origem_user:ci-temporary-password@localhost:5432/origem_backend_ci?schema=public
+          AUTO_SETUP_DB: "false"
+        run: |
+          PGPASSWORD=ci-temporary-password psql \
+            "postgresql://origem_user@127.0.0.1:5432/postgres" \
+            -v ON_ERROR_STOP=1 \
+            -c "DROP DATABASE IF EXISTS origem_backend_ci;" \
+            -c "CREATE DATABASE origem_backend_ci;"
+          for sql in 01_create_tables.sql 02_integrity_rules.sql 04_create_indexes.sql; do
+            PGPASSWORD=ci-temporary-password psql \
+              "postgresql://origem_user@127.0.0.1:5432/origem_backend_ci" \
+              -v ON_ERROR_STOP=1 -q -f "database/sql/$sql"
+          done
+          npm run test:backend
 
       - name: Build do frontend
         if: ${{ !cancelled() }}
@@ -133,7 +192,7 @@ jobs:
         run: npm run test:api
 
       - name: Preparar runtime descartável do E2E (:3200/:4200)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.e2e != 'nenhum' }}
         run: |
           mkdir -p relatorios
           if [ -f relatorios/frontend-3000.pid ]; then
@@ -141,54 +200,48 @@ jobs:
             rm -f relatorios/frontend-3000.pid
           fi
           timeout 30 bash -c 'until ! curl -sf -o /dev/null http://localhost:3000/; do sleep 1; done' || true
-
-          PGPASSWORD=ci-temporary-password psql \
-            "postgresql://origem_user@127.0.0.1:5432/postgres" \
-            -v ON_ERROR_STOP=1 \
-            -c "DROP DATABASE IF EXISTS origem_e2e_ci;" \
-            -c "CREATE DATABASE origem_e2e_ci;"
-
-          for sql in \
-            01_create_tables.sql \
-            02_integrity_rules.sql \
-            04_create_indexes.sql \
-            07_suporte_exclusao_logica_produto.sql \
-            08_integracao_persistencia.sql \
-            05_seed_dados_reais.sql; do
-            PGPASSWORD=ci-temporary-password psql \
-              "postgresql://origem_user@127.0.0.1:5432/origem_e2e_ci" \
-              -v ON_ERROR_STOP=1 -f "database/sql/$sql"
-          done
-
-          (cd frontend && NEXT_PUBLIC_API_URL=http://localhost:4200 npm run build > ../relatorios/frontend-e2e-build.log 2>&1)
-          (
-            cd frontend
-            API_BASE_URL=http://localhost:4200 BACKEND_URL=http://localhost:4200 nohup ./node_modules/.bin/next start -p 3200 > ../relatorios/frontend-e2e.log 2>&1 &
-            echo $! > ../relatorios/frontend-3200.pid
-          )
-          (
-            cd backend/app
-            NODE_ENV=test ORIGEM_TEST_SERVER=1 PORT=4200 DATABASE_URL="postgresql://origem_user:ci-temporary-password@127.0.0.1:5432/origem_e2e_ci?schema=public" CORS_ORIGIN=http://localhost:3200 nohup npm start > ../../relatorios/backend-e2e.log 2>&1 &
-            echo $! > ../../relatorios/backend-4200.pid
-          )
-
-          timeout 60 bash -c 'until curl -sf -o /dev/null http://localhost:4200/health; do sleep 1; done'
-          timeout 60 bash -c 'until curl -sf -o /dev/null http://localhost:3200/; do sleep 1; done'
-          timeout 60 bash -c 'until curl -sf -o /dev/null http://localhost:4200/__test/identity; do sleep 1; done'
+          bash .github/scripts/preparar-runtime-e2e.sh
 
       - name: Testes End-to-End (E2E)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.e2e == 'completo' }}
         env:
           CYPRESS_BASE_URL: http://localhost:3200
           CYPRESS_API_URL: http://localhost:4200
           TEST_DATABASE_NAME: origem_e2e_ci
         run: npm run test:e2e
 
+      - name: Testes End-to-End smoke (@smoke)
+        if: ${{ !cancelled() && inputs.e2e == 'smoke' }}
+        env:
+          CYPRESS_BASE_URL: http://localhost:3200
+          CYPRESS_API_URL: http://localhost:4200
+          TEST_DATABASE_NAME: origem_e2e_ci
+        run: npm run test:e2e:smoke
+
+      # Testes instáveis (@flaky) rodam à parte, com novas tentativas. O resultado fica no
+      # relatório, mas não reprova a esteira (docs/tas.md).
+      - name: Quarentena (@flaky, não reprova)
+        if: ${{ !cancelled() && inputs.e2e == 'completo' }}
+        continue-on-error: true
+        env:
+          CYPRESS_BASE_URL: http://localhost:3200
+          CYPRESS_API_URL: http://localhost:4200
+          TEST_DATABASE_NAME: origem_e2e_ci
+        run: npm run test:quarentena
+
+      # Só informa: quem aprova ou reprova são os testes acima e o Quality Gate.
+      - name: Relatório de métricas
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run test:metricas
+
       - name: Guardar relatórios, logs, prints e vídeos
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: relatorios-testes
+          name: ${{ inputs.artefato || 'relatorios-testes' }}
           path: |
             relatorios/
             e2e/cypress/screenshots/

@@ -1,0 +1,68 @@
+{
+  "descricao": "Limites da política de manutenção da TAS (docs/tas.md). Lidos por scripts/metricas.mjs para pintar o semáforo dos relatórios técnico e de negócio.",
+  "limiteDeTempoSegundos": {
+    "unit": 60,
+    "backend": 180,
+    "api": 120,
+    "e2e": 300
+  },
+  "maximoDeIgnorados": 0,
+  "taxaMinimaDeSucessoDaEsteira": 90,
+  "coberturaMinimaDeRiscos": 100,
+  "coberturaMinimaDeCodigo": {
+    "frontend": {
+      "lines": 20,
+      "branches": 25
+    },
+    "backend": {
+      "lines": 75,
+      "branches": 60
+    }
+  },
+  "planoDeTestes": "docs/testes/plano-de-testes.md",
+  "descricaoDoCaminhoCritico": "Entrar na conta, comprar com Pix e cadastrar peça. Acompanha os testes marcados com @smoke.",
+  "testesCriticos": [
+    {
+      "id": "TC01",
+      "arquivo": "e2e/cypress/e2e/acesso.cy.js"
+    },
+    {
+      "id": "TC08",
+      "arquivo": "e2e/cypress/e2e/acesso.cy.js"
+    },
+    {
+      "id": "TC14",
+      "arquivo": "e2e/cypress/e2e/acesso.cy.js"
+    },
+    {
+      "id": "TC11",
+      "arquivo": "backend/app/tests/auth.test.ts"
+    },
+    {
+      "id": "TC02",
+      "arquivo": "e2e/cypress/e2e/cadastro-peca.cy.js"
+    },
+    {
+      "id": "TC05",
+      "arquivo": "e2e/cypress/e2e/compra.cy.js"
+    },
+    {
+      "id": "TC06",
+      "arquivo": "e2e/cypress/e2e/compra.cy.js"
+    },
+    {
+      "id": "TC13",
+      "arquivo": "e2e/cypress/e2e/compra.cy.js"
+    },
+    {
+      "id": "TC20",
+      "arquivo": "e2e/cypress/e2e/compra.cy.js"
+    }
+  ],
+  "diasDaJanelaDaEsteira": 7,
+  "diasMaximosEmQuarentena": 15,
+  "diasDaRevisao": 7,
+  "execucoesVerdesParaSairDaQuarentena": 10,
+  "linhasDuplicadasParaAlerta": 8,
+  "rastreabilidade": ".github/rastreabilidade-testes.json"
+}
